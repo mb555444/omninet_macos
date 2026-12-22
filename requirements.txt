@@ -1,0 +1,2 @@
+# Required only for the local X11 framebuffer viewer (host/interactive_m2.py)
+Pillow>=10.0

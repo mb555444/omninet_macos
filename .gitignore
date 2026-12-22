@@ -1,0 +1,33 @@
+# Build outputs and generated firmware/disk images
+*.bin
+*.BIN
+*.img
+*.ROM
+*.rom
+*.o
+*.elf
+build/
+out/
+
+# External dependencies (clone/supply separately)
+downloads/
+mac_rom/
+m68k-toolchain/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Local captures, logs, dumps, and scratch files
+logs/
+dumps/
+*.log
+*.raw
+*.pbm
+*.pgm
+*.jpg
+*.png
+!media/*.jpg
+!media/*.png
+!media/*.mp4
