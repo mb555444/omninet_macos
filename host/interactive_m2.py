@@ -5,7 +5,9 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
+import time
 import tkinter as tk
 import queue
 import argparse
@@ -40,6 +42,70 @@ ROOT = Path(__file__).resolve().parent.parent
 SCALE = 2
 DISK_IMAGE = Path(os.environ.get("MAC_DISK_IMAGE", ROOT / "downloads" / "System Disk.img"))
 REMOTE_DISK_IMAGE = "/tmp/omninet_system_disk.img"
+
+
+class FrameRecorder:
+    """Record exact framebuffer updates with real wall-clock timing via ffmpeg."""
+
+    def __init__(self, output_path):
+        self.output_path = Path(output_path).resolve()
+        self._tmp = tempfile.TemporaryDirectory(prefix="omninet_rec_")
+        self._dir = Path(self._tmp.name)
+        self._frames = []  # list of (monotonic_ts, filename)
+
+    def add(self, pil_img):
+        ts = time.monotonic()
+        name = "frame_%06d.png" % (len(self._frames) + 1)
+        pil_img.save(self._dir / name)
+        self._frames.append((ts, name))
+
+    def finish(self):
+        if not self._frames:
+            print("record: no frames captured", file=sys.stderr)
+            self._tmp.cleanup()
+            return
+        end_ts = time.monotonic()
+        lines = ["ffconcat version 1.0"]
+        for i, (ts, name) in enumerate(self._frames):
+            next_ts = self._frames[i + 1][0] if i + 1 < len(self._frames) else end_ts
+            dur = max(0.033, min(next_ts - ts, 30.0) if i + 1 == len(self._frames) else next_ts - ts)
+            lines.append("file '%s'" % name)
+            lines.append("duration %.4f" % dur)
+        # Repeat final file so ffmpeg honors its trailing duration.
+        lines.append("file '%s'" % self._frames[-1][1])
+        concat_path = self._dir / "frames.ffconcat"
+        concat_path.write_text("\n".join(lines) + "\n")
+
+        self.output_path.parent.mkdir(parents=True, exist_ok=True)
+        suffix = self.output_path.suffix.lower()
+        if suffix == ".gif":
+            cmd = [
+                "ffmpeg", "-y", "-f", "concat", "-safe", "0",
+                "-i", "frames.ffconcat",
+                "-vf", "fps=15,split[s0][s1];[s0]palettegen=max_colors=2:reserve_transparent=0[p];[s1][p]paletteuse=dither=none",
+                str(self.output_path),
+            ]
+        else:
+            cmd = [
+                "ffmpeg", "-y", "-f", "concat", "-safe", "0",
+                "-i", "frames.ffconcat",
+                "-vf", "fps=30,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-crf", "18", "-preset", "slow",
+                "-movflags", "+faststart", "-an",
+                str(self.output_path),
+            ]
+        print("record: encoding %d frames -> %s ..." % (len(self._frames), self.output_path),
+              file=sys.stderr)
+        res = subprocess.run(cmd, cwd=self._dir, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        if res.returncode:
+            print("record: ffmpeg failed (frames kept at %s):\n%s" %
+                  (self._dir, res.stderr.decode(errors="replace")), file=sys.stderr)
+            return
+        size = self.output_path.stat().st_size
+        print("record: wrote %s (%d bytes, %d frames)" %
+              (self.output_path, size, len(self._frames)), file=sys.stderr)
+        self._tmp.cleanup()
 
 
 def ssh_prefix(host, ssh_key):
@@ -101,6 +167,8 @@ def main():
                     help="400 KiB virtual floppy image to serve")
     ap.add_argument("--enable-input", action="store_true",
                     help="enable M2IN/M2IR mouse and keyboard forwarding")
+    ap.add_argument("--record", type=Path, default=None,
+                    help="record framebuffer directly to an MP4 or GIF via ffmpeg")
     args = ap.parse_args()
     if not args.host:
         ap.error("specify --host user@serial-host or set OMNINET_HOST")
@@ -140,6 +208,7 @@ def main():
     chunks = queue.Queue()
     buffer = bytearray()
     frames = 0
+    recorder = FrameRecorder(args.record) if args.record else None
 
     def send(data):
         if proc.stdin:
@@ -223,13 +292,15 @@ def main():
                 # ImageTk hands the native image to the X11/Tk display.
                 # Classic Mac 1-bit framebuffer uses 0=white, 1=black.
                 mac_raw = bytes(b ^ 0xFF for b in raw)
-                photo = ImageTk.PhotoImage(
-                    Image.frombytes("1", (512, 342), mac_raw).convert("RGB").resize(
-                        (512 * SCALE, 342 * SCALE), Image.Resampling.NEAREST))
+                pil_img = Image.frombytes("1", (512, 342), mac_raw).convert("RGB").resize(
+                    (512 * SCALE, 342 * SCALE), Image.Resampling.NEAREST)
+                if recorder is not None:
+                    recorder.add(pil_img)
+                photo = ImageTk.PhotoImage(pil_img)
                 label.configure(image=photo)
                 label.image = photo
                 frames += 1
-                status.configure(text="frames: %d" % frames)
+                status.configure(text="frames: %d%s" % (frames, " [REC]" if recorder else ""))
             except (ValueError, tk.TclError) as exc:
                 status.configure(text="image error: %s" % exc)
         if proc.poll() is None:
@@ -253,6 +324,8 @@ def main():
         root.mainloop()
     finally:
         proc.terminate()
+        if recorder is not None:
+            recorder.finish()
 
 
 if __name__ == "__main__":

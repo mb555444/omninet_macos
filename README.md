@@ -31,6 +31,29 @@ included in this repository. Everything is built locally from your own copies.
 
 [Demo video running on real hardware (`media/omninet-macos-demo.mp4`)](media/omninet-macos-demo.mp4)
 
+## What works, what doesn't, and what's emulated
+
+**Works**
+- Boots through the **"Welcome to Macintosh."** dialog into **System 1.1 / Finder 1.1g** directly on the modem's real 68000 CPU.
+- Keeps the stock ZyXEL V1.05 firmware and `AT` prompt intact; closing the viewer reboots cleanly back to `AT → OK`.
+- Streams the `512×342` framebuffer to a 2× X11 viewer over 115200-baud serial using dirty-frame hashing.
+- Mouse tracking, clicks, pull-down menus, and keyboard input.
+- **Get Info**, **Note Pad**, and **Calculator** (`2 + 3 = 5`).
+
+**Doesn't work**
+- **Saving / writes:** The virtual floppy is read-only (`wPrErr`), so Note Pad edits and moved icons don't persist.
+- **Sound:** There's no Mac audio hardware.
+- **Real timing / clock:** No RTC or 60 Hz VBL interrupt, so `MenuFlash` and four DA `Ticks` spin-waits are patched out (and timing-sensitive software won't behave properly).
+- **Mac ports:** No AppleTalk, printer, or extra modem port inside Mac OS; the single UART is busy carrying screen, disk, and input.
+- **Broader software support:** Only System 1.1 / Finder 1.1g and a few desk accessories have been tested. Software with hardcoded `0x0040xxxx` ROM addresses would need relocations too.
+
+**Host-assisted / stubbed**
+- **Not emulated:** The CPU, 128 KiB RAM, and patched Mac ROM all run directly on the omni.net D. (Musashi was only used offline for debugging.)
+- **Display:** No video chip; the framebuffer in RAM (`0x1A700`) is RLE-compressed and sent over serial to the X11 viewer.
+- **Floppy drive:** `.Sony` is replaced with a read-only serial proxy; the host serves 512-byte sectors from `System Disk.img` with 131 ROM-pointer relocations and the input hook overlay applied.
+- **Mouse & keyboard:** Captured in the X11 viewer and polled synchronously over serial (`M2IN`/`M2IR`) into Mac low-memory state and `_PostEvent`.
+- **VIA / IWM / SCC:** Stubbed out in `firmware/omni_shim.s`.
+
 ## How it came together
 
 ### 1. Finding the AT debug menu
@@ -280,34 +303,6 @@ hardware limits shaped most of the design:
 
 More details on memory map, registers, and wire formats are in
 [docs/HARDWARE.md](docs/HARDWARE.md) and [docs/PROTOCOL.md](docs/PROTOCOL.md).
-
-## Repository layout
-
-```text
-.
-├── docs/
-│   ├── HARDWARE.md                    # Memory map, registers, watchdog, RAM layout
-│   └── PROTOCOL.md                    # Loader, screen, floppy, and input protocols
-├── firmware/
-│   ├── loader.s                       # IRQ-68 RAM loader (uploaded via ATWW)
-│   ├── activate_flash_rom.s           # 16-byte jump into the flash Mac ROM
-│   ├── omni_shim.s                    # Minimal Mac hardware shim
-│   ├── omni_input.s                   # RAM-loaded mouse/keyboard + dirty-frame hook
-│   ├── build_omni_rom.py              # Patches mac_128k ROM built from source
-│   ├── build_flash_storage_rom.py     # Packs Mac ROM into V1.05 blank flash slot
-│   └── build_interactive_overlay.py   # Builds read-only floppy overlay + input hook
-├── host/
-│   ├── omninet_agent.py               # Runs on the Linux box wired to /dev/ttyS0
-│   ├── interactive_m2.py              # 2x X11 viewer with mouse & keyboard
-│   ├── m2_frame.py                    # Framebuffer RLE codec
-│   ├── mac_system_1_1_relocations.py  # 131 verified ROM-pointer relocations
-│   └── dump_with_rx.py                # Flash/RAM backup helper (lrzsz rx)
-├── media/
-│   ├── omninet-device.jpg             # ZyXEL omni.net D serial setup
-│   └── omninet-macos-demo.mp4         # Hardware demo video (compressed)
-├── requirements.txt                   # Pillow (for the X11 viewer)
-└── .gitignore
-```
 
 ## Prerequisites
 
